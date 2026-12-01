@@ -62,7 +62,7 @@ UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
-#define MOCK_RX_ENABLE  0   /* 1 = inject fake frames for bench tests, never for real operation */
+#define MOCK_RX_ENABLE  1   /* 1 = inject fake frames for bench tests, never for real operation */
 #define MOCK_PERIOD_MS  2000U
 
 #if MOCK_RX_ENABLE
@@ -338,7 +338,7 @@ int main(void)
 	link_rx_init(&link_rx, NODE_ADDR);
 	
 	Print("System ready.\r\n");
-	//DS3231_Time_t init_time = {10, 31, 20, 4, 22, 10, 2026};  
+	//DS3231_Time_t init_time = {0, 55, 0, 3, 2, 12, 2026};  
 	//DS3231_SetTime(&init_time);
 	
   /* USER CODE END 2 */

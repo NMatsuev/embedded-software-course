@@ -10,4 +10,5 @@
 
 # INI files for debug adapters
 *.ini
-
+*.xlsx
+*.jpg
