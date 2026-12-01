@@ -474,6 +474,36 @@
               <FilePath>.\ds3231.c</FilePath>
             </File>
             <File>
+              <FileName>Sd_spi.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\Sd_spi.h</FilePath>
+            </File>
+            <File>
+              <FileName>Sd_spi.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Sd_spi.c</FilePath>
+            </File>
+            <File>
+              <FileName>ssd1306.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\ssd1306.c</FilePath>
+            </File>
+            <File>
+              <FileName>ssd1306.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\ssd1306.h</FilePath>
+            </File>
+            <File>
+              <FileName>link_proto.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\link_proto.h</FilePath>
+            </File>
+            <File>
+              <FileName>link_proto.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\link_proto.c</FilePath>
+            </File>
+            <File>
               <FileName>main.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/main.c</FilePath>
@@ -540,34 +570,14 @@
               <FilePath>../Core/Src/stm32f1xx_hal_msp.c</FilePath>
             </File>
             <File>
-              <FileName>Sd_spi.h</FileName>
+              <FileName>esp8266.h</FileName>
               <FileType>5</FileType>
-              <FilePath>.\Sd_spi.h</FilePath>
+              <FilePath>.\esp8266.h</FilePath>
             </File>
             <File>
-              <FileName>Sd_spi.c</FileName>
+              <FileName>esp8266.c</FileName>
               <FileType>1</FileType>
-              <FilePath>.\Sd_spi.c</FilePath>
-            </File>
-            <File>
-              <FileName>ssd1306.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\ssd1306.c</FilePath>
-            </File>
-            <File>
-              <FileName>ssd1306.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\ssd1306.h</FilePath>
-            </File>
-            <File>
-              <FileName>link_proto.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\link_proto.h</FilePath>
-            </File>
-            <File>
-              <FileName>link_proto.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\link_proto.c</FilePath>
+              <FilePath>.\esp8266.c</FilePath>
             </File>
           </Files>
         </Group>

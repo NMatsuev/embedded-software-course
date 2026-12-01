@@ -43,3 +43,4 @@ lab2\main.o: ..\MDK-ARM\ssd1306.h
 lab2\main.o: C:\Users\matsu_jv8hxkx\AppData\Local\Keil_v5\ARM\ARMCC\Bin\..\include\stdio.h
 lab2\main.o: C:\Users\matsu_jv8hxkx\AppData\Local\Keil_v5\ARM\ARMCC\Bin\..\include\string.h
 lab2\main.o: ..\MDK-ARM\link_proto.h
+lab2\main.o: ..\MDK-ARM\esp8266.h

@@ -19,16 +19,16 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "fatfs.h"
-#include "ds3231.h"
-#include "Sd_spi.h"
-#include "ssd1306.h" 
-#include <stdio.h>
-#include <string.h>
-#include "link_proto.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "ds3231.h"
+#include "Sd_spi.h"
+#include "ssd1306.h"
+#include <stdio.h>
+#include <string.h>
+#include "link_proto.h"
+#include "esp8266.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -44,6 +44,22 @@
 #define LINK_TIMEOUT_MS   7000U 
 #define OLED_MODES        3U          /* 0 = humidity, 1 = temperature, 2 = NH3 */
 #define BTN_DEBOUNCE_MS   200U
+
+/* ---- Wi-Fi / server (ESP-01 on USART3: PB10 TX, PB11 RX) ---- */
+#define WIFI_SSID        "SNR-CPE-930B"
+#define WIFI_PASS        "dYTkkejPKmh6"
+
+#define SERVER_HOST       "192.168.1.118"     /* plain HTTP, no TLS */
+#define SERVER_PORT       3000
+#define SERVER_PATH       "/api/measurements"
+
+#define DEVICE_ID         "stm32-01"          /* must be unique per sensor on the map */
+#define DEVICE_LAT_E4     539300L             /* latitude  53.9300, degrees x 10000 */
+#define DEVICE_LON_E4     275900L             /* longitude 27.5900 */
+#define HUM_THRESHOLD     80                  /* humidity alarm threshold, % */
+
+#define NET_PERIOD_MS     10000U              /* POST period */
+#define JSON_EXTRA_FIELDS 1                   /* 1 = also send "temperature" and "nh3"; set 0 if the server answers 400 */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -62,6 +78,7 @@ TIM_HandleTypeDef htim2;
 
 UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
+UART_HandleTypeDef huart3;
 
 /* USER CODE BEGIN PV */
 #define MOCK_RX_ENABLE  1   /* 1 = inject fake frames for bench tests, never for real operation */
@@ -125,6 +142,11 @@ static uint8_t   cur_valid = 0;
 static int16_t   cur_temp10 = 0;
 static uint16_t  cur_hum10 = 0;
 static uint16_t  cur_nh3 = LINK_NH3_INVALID;
+
+/* Wi-Fi / HTTP */
+static uint8_t   wifi_up = 0;               /* 1 = joined the access point */
+static uint8_t   net_fail = 0;              /* consecutive transport failures */
+static uint32_t  net_last_ms = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -136,6 +158,7 @@ static void MX_USART2_UART_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_SPI1_Init(void);
+static void MX_USART3_UART_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -218,7 +241,7 @@ static void oled_show(void)
         break;
 
     case 2:                                             /* NH3 */
-        title = "NH3";
+        title = "NH3 PPM";
         if (cur_valid && cur_nh3 != LINK_NH3_INVALID)
             snprintf(val, sizeof(val), "%u", (unsigned)cur_nh3);
         else
@@ -293,7 +316,7 @@ static void handle_frame(const link_data_t *f, DS3231_Time_t rtc_time)
         else
         {
             /* date;time;temp;hum;nh3 */
-            snprintf(csv_line, sizeof(csv_line), "%02d.%02d.%04d;%02d:%02d:%02d;%s%d,%d;%d,%d;%s\r\n",
+            snprintf(csv_line, sizeof(csv_line), "%02d.%02d.%04d;%02d:%02d:%02d;%s%d.%d;%d.%d;%s\r\n",
                      rtc_time.date, rtc_time.month, rtc_time.year,
                      rtc_time.hours, rtc_time.minutes, rtc_time.seconds,
                      tsign, tw, td, hw, hd, nh3_csv);
@@ -333,6 +356,185 @@ static void mock_receive_frame(void)
 
 #endif
 
+/* Everything that must keep running while the program waits for the ESP-01
+   (a Wi-Fi join takes up to ~20 s, an HTTP POST a few seconds):
+   B1 page switch, RS-485 frame processing, sensor timeout. */
+static void app_poll(void)
+{
+    static uint8_t busy = 0;
+    if (busy) return;
+    busy = 1;
+
+    /* B1: next OLED page (humidity -> temperature -> NH3 -> humidity ...) */
+    if (btn_event)
+    {
+        btn_event = 0;
+        oled_mode = (uint8_t)((oled_mode + 1U) % OLED_MODES);
+        oled_show();
+    }
+
+    while (rx_tail != rx_head)
+    {
+        DS3231_Time_t rtc_time;
+        uint8_t b = rx_ring[rx_tail];
+        rx_tail = (uint16_t)((rx_tail + 1U) & (LINK_RX_SIZE - 1U));
+
+        link_data_t f;
+        link_result_t r = link_rx_feed(&link_rx, b, &f);
+        if (r == LINK_FRAME)
+        {
+            if (DS3231_ReadTime(&rtc_time))
+                handle_frame(&f, rtc_time);
+            else
+                Print("[RTC] read error\r\n");
+        }
+        else if (r == LINK_BAD)
+        {
+            Print("[LINK] bad frame\r\n");
+        }
+    }
+
+    uint8_t now_ok = link_seen && ((uint32_t)(HAL_GetTick() - last_rx_ms) < LINK_TIMEOUT_MS);
+    if (link_ok && !now_ok)
+    {
+        Print("[LINK] sensor timeout\r\n");
+        cur_valid = 0;
+        oled_show();                 /* dashes on the current page */
+    }
+    link_ok = now_ok;
+
+    busy = 0;
+}
+
+/* Overrides the weak hook in esp8266.c: called from every ESP wait loop */
+void ESP_Yield(void)
+{
+    app_poll();
+}
+
+/* ------------------------------ Wi-Fi / HTTP ------------------------------ */
+
+static const char *status_text(esp_status_t s)
+{
+    switch (s)
+    {
+        case ESP_OK:          return "OK";
+        case ESP_ERR_TIMEOUT: return "TIMEOUT (no reply)";
+        case ESP_ERR_FAIL:    return "FAIL / ERROR from module";
+        default:              return "HTTP reply is not 2xx";
+    }
+}
+
+static void wifi_connect(void)
+{
+    Print("[NET] connecting to Wi-Fi...\r\n");
+    esp_status_t s = ESP_WifiConnect(WIFI_SSID, WIFI_PASS);
+
+    if (s == ESP_OK)
+    {
+        wifi_up = 1;
+        net_fail = 0;
+        Print("[NET] Wi-Fi connected\r\n");
+        return;
+    }
+
+    wifi_up = 0;
+    switch (ESP_WifiError())
+    {
+        case 1:  Print("[NET] Wi-Fi: connection timeout\r\n"); break;
+        case 2:  Print("[NET] Wi-Fi: WRONG PASSWORD\r\n"); break;
+        case 3:  Print("[NET] Wi-Fi: network NOT FOUND (ESP8266 works only in 2.4 GHz)\r\n"); break;
+        case 4:  Print("[NET] Wi-Fi: connection failed\r\n"); break;
+        default: Print("[NET] Wi-Fi: no reply from module\r\n"); break;
+    }
+}
+
+/* JSON without float (it would pull the printf float support in):
+   {"device_id":"stm32-01","lat":53.9300,"lon":27.5900,"humidity":50.7,"threshold":80,
+    "temperature":23.6,"nh3":42}      nh3 is null while the sensor has no valid value */
+static int build_json(char *buf, size_t size)
+{
+    long lat = DEVICE_LAT_E4, lon = DEVICE_LON_E4;
+    const char *ls = (lat < 0) ? "-" : "";
+    const char *os = (lon < 0) ? "-" : "";
+    if (lat < 0) lat = -lat;
+    if (lon < 0) lon = -lon;
+
+    int n = snprintf(buf, size,
+                     "{\"device_id\":\"%s\",\"lat\":%s%ld.%04ld,\"lon\":%s%ld.%04ld,"
+                     "\"humidity\":%d.%d,\"threshold\":%d",
+                     DEVICE_ID,
+                     ls, lat / 10000, lat % 10000,
+                     os, lon / 10000, lon % 10000,
+                     cur_hum10 / 10, cur_hum10 % 10,
+                     HUM_THRESHOLD);
+    if (n < 0 || (size_t)n >= size) return -1;
+
+#if JSON_EXTRA_FIELDS
+    {
+        int tt = cur_temp10 < 0 ? -cur_temp10 : cur_temp10;
+        char nh3[8];
+        if (cur_nh3 == LINK_NH3_INVALID) strcpy(nh3, "null");
+        else                             snprintf(nh3, sizeof(nh3), "%u", (unsigned)cur_nh3);
+
+        int m = snprintf(buf + n, size - (size_t)n, ",\"temperature\":%s%d.%d,\"nh3\":%s",
+                         cur_temp10 < 0 ? "-" : "", tt / 10, tt % 10, nh3);
+        if (m < 0 || (size_t)m >= size - (size_t)n) return -1;
+        n += m;
+    }
+#endif
+
+    if ((size_t)n + 2U > size) return -1;           /* room for '}' and the terminator */
+    buf[n++] = '}';
+    buf[n] = '\0';
+    return n;
+}
+
+/* Called from the main loop: every NET_PERIOD_MS either (re)connects to Wi-Fi or POSTs the last values */
+static void net_task(void)
+{
+    if ((uint32_t)(HAL_GetTick() - net_last_ms) < NET_PERIOD_MS)
+        return;
+    net_last_ms = HAL_GetTick();
+
+    if (!wifi_up)
+    {
+        wifi_connect();
+        return;
+    }
+
+    if (!cur_valid)
+    {
+        Print("[NET] no sensor data, skip\r\n");
+        return;
+    }
+
+    char json[200];
+    char m[64];
+    int code = 0;
+
+    if (build_json(json, sizeof(json)) <= 0)
+    {
+        Print("[NET] JSON does not fit the buffer\r\n");
+        return;
+    }
+
+    esp_status_t s = ESP_HttpPost(SERVER_HOST, SERVER_PORT, SERVER_PATH, json, &code);
+    snprintf(m, sizeof(m), "[NET] POST: %s, HTTP %d\r\n", status_text(s), code);
+    Print(m);
+
+    if (s == ESP_OK || s == ESP_ERR_HTTP)
+    {
+        net_fail = 0;                         /* the server answered, the transport works */
+    }
+    else if (++net_fail >= 3U)
+    {
+        Print("[NET] 3 failures in a row, will rejoin Wi-Fi\r\n");
+        wifi_up = 0;
+        net_fail = 0;
+    }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -370,8 +572,8 @@ int main(void)
   MX_USART1_UART_Init();
   MX_I2C1_Init();
   MX_SPI1_Init();
-	MX_FATFS_Init();
-	
+  MX_FATFS_Init();
+  MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
 	HAL_TIM_Base_Start(&htim2);
 	/* RS-485 receive: USART1 RXNE interrupt (NVIC priority is set in HAL_UART_MspInit) */
@@ -400,6 +602,17 @@ int main(void)
 	link_rx_init(&link_rx, NODE_ADDR);
 	
 	Print("System ready.\r\n");
+
+	/* ESP-01: the module is optional, logging works without it */
+	HAL_NVIC_SetPriority(USART3_IRQn, 2, 0);
+	HAL_NVIC_EnableIRQ(USART3_IRQn);
+	ESP_Init();
+	HAL_Delay(500);
+	if (ESP_Reset() == ESP_OK)
+		Print("[NET] ESP-01 ready\r\n");
+	else
+		Print("[NET] ESP-01 does not answer (check wiring/power), will retry\r\n");
+	net_last_ms = HAL_GetTick() - NET_PERIOD_MS;     /* first Wi-Fi attempt right in the main loop */
 	//DS3231_Time_t init_time = {10, 31, 20, 4, 22, 10, 2026};  
 	//DS3231_SetTime(&init_time);
 	
@@ -425,47 +638,7 @@ while (1)
 
 #endif
 
-    /* B1: next OLED page (humidity -> temperature -> NH3 -> humidity ...) */
-    if (btn_event)
-    {
-        btn_event = 0;
-        oled_mode = (uint8_t)((oled_mode + 1U) % OLED_MODES);
-        oled_show();
-    }
-		
-    while (rx_tail != rx_head)                      
-    {
-				DS3231_Time_t rtc_time;
-        uint8_t b = rx_ring[rx_tail];
-        rx_tail = (uint16_t)((rx_tail + 1U) & (LINK_RX_SIZE - 1U));
- 
-        link_data_t f;
-        link_result_t r = link_rx_feed(&link_rx, b, &f);
-				if (r == LINK_FRAME)
-				{
-						if (DS3231_ReadTime(&rtc_time))
-						{
-								handle_frame(&f, rtc_time);
-						}
-						else
-						{
-								Print("[RTC] read error\r\n");
-						}
-				}
-				else if (r == LINK_BAD)
-				{
-						Print("[LINK] bad frame\r\n");
-				}
-    }
-		
-    uint8_t now_ok = link_seen && ((uint32_t)(HAL_GetTick() - last_rx_ms) < LINK_TIMEOUT_MS);
-    if (link_ok && !now_ok)
-    {
-        Print("[LINK] sensor timeout\r\n");
-        cur_valid = 0;
-        oled_show();                 /* dashes on the current page */
-    }
-    link_ok = now_ok;
+    app_poll();                      /* B1, RS-485 frames, sensor timeout */
 
     /* link diagnostics: print only when a counter changed */
     {
@@ -510,6 +683,8 @@ while (1)
 						}
 				}
 		}
+
+    net_task();                      /* Wi-Fi + HTTP POST every NET_PERIOD_MS */
 
     HAL_Delay(10);
   /* USER CODE END 3 */
@@ -671,7 +846,7 @@ static void MX_TIM2_Init(void)
 }
 
 /**
-  * @brief USART1 Initialization Function (RS-485 link to the other board)
+  * @brief USART1 Initialization Function
   * @param None
   * @retval None
   */
@@ -737,6 +912,39 @@ static void MX_USART2_UART_Init(void)
 }
 
 /**
+  * @brief USART3 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_USART3_UART_Init(void)
+{
+
+  /* USER CODE BEGIN USART3_Init 0 */
+
+  /* USER CODE END USART3_Init 0 */
+
+  /* USER CODE BEGIN USART3_Init 1 */
+
+  /* USER CODE END USART3_Init 1 */
+  huart3.Instance = USART3;
+  huart3.Init.BaudRate = 115200;
+  huart3.Init.WordLength = UART_WORDLENGTH_8B;
+  huart3.Init.StopBits = UART_STOPBITS_1;
+  huart3.Init.Parity = UART_PARITY_NONE;
+  huart3.Init.Mode = UART_MODE_TX_RX;
+  huart3.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart3.Init.OverSampling = UART_OVERSAMPLING_16;
+  if (HAL_UART_Init(&huart3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USART3_Init 2 */
+
+  /* USER CODE END USART3_Init 2 */
+
+}
+
+/**
   * Enable DMA controller clock
   */
 static void MX_DMA_Init(void)
@@ -774,6 +982,12 @@ static void MX_GPIO_Init(void)
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(SD_CS_GPIO_Port, SD_CS_Pin, GPIO_PIN_SET);
+
+  /*Configure GPIO pin : B1_Pin */
+  GPIO_InitStruct.Pin = B1_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : SD_CS_Pin */
   GPIO_InitStruct.Pin = SD_CS_Pin;

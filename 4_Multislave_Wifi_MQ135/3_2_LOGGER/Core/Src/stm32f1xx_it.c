@@ -23,6 +23,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 void Link_OnRxByte(uint8_t b);
+void ESP_OnRxByte(uint8_t b);
 extern volatile uint32_t uart_err;
 /* USER CODE END Includes */
 
@@ -62,6 +63,7 @@ extern DMA_HandleTypeDef hdma_spi1_tx;
 extern SPI_HandleTypeDef hspi1;
 extern UART_HandleTypeDef huart1;
 extern UART_HandleTypeDef huart2;
+extern UART_HandleTypeDef huart3;
 /* USER CODE BEGIN EV */
 
 /* USER CODE END EV */
@@ -247,7 +249,7 @@ void SPI1_IRQHandler(void)
 }
 
 /**
-  * @brief This function handles USART1 global interrupt (RS-485 receive).
+  * @brief This function handles USART1 global interrupt.
   */
 void USART1_IRQHandler(void)
 {
@@ -269,6 +271,22 @@ void USART1_IRQHandler(void)
   /* USER CODE BEGIN USART1_IRQn 1 */
 
   /* USER CODE END USART1_IRQn 1 */
+}
+
+/**
+  * @brief This function handles USART3 global interrupt.
+  */
+void USART3_IRQHandler(void)
+{
+  /* USER CODE BEGIN USART3_IRQn 0 */
+  uint32_t sr = USART3->SR;
+  if (sr & (USART_SR_RXNE | USART_SR_ORE))
+  {
+      uint8_t b = (uint8_t)USART3->DR;      /* ?????? SR, ????? DR ?????????? RXNE ? ORE */
+      if (sr & USART_SR_RXNE) ESP_OnRxByte(b);
+  }
+  /* USER CODE END USART3_IRQn 0 */
+  HAL_UART_IRQHandler(&huart3);
 }
 
 /**
