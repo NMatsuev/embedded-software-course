@@ -3624,9 +3624,9 @@
       </Doc>
       <Doc>
         <Name>../Core/Src/main.c</Name>
-        <ColumnNumber>37</ColumnNumber>
-        <TopLine>136</TopLine>
-        <CurrentLine>152</CurrentLine>
+        <ColumnNumber>26</ColumnNumber>
+        <TopLine>19</TopLine>
+        <CurrentLine>49</CurrentLine>
         <Folding>1</Folding>
         <ContractedFolders></ContractedFolders>
         <PaneID>0</PaneID>
@@ -3804,9 +3804,9 @@
       </Doc>
       <Doc>
         <Name>.\esp8266.h</Name>
-        <ColumnNumber>6</ColumnNumber>
-        <TopLine>18</TopLine>
-        <CurrentLine>43</CurrentLine>
+        <ColumnNumber>4</ColumnNumber>
+        <TopLine>30</TopLine>
+        <CurrentLine>49</CurrentLine>
         <Folding>1</Folding>
         <ContractedFolders></ContractedFolders>
         <PaneID>0</PaneID>
@@ -3814,8 +3814,8 @@
       <Doc>
         <Name>.\esp8266.c</Name>
         <ColumnNumber>1</ColumnNumber>
-        <TopLine>1</TopLine>
-        <CurrentLine>193</CurrentLine>
+        <TopLine>194</TopLine>
+        <CurrentLine>308</CurrentLine>
         <Folding>1</Folding>
         <ContractedFolders></ContractedFolders>
         <PaneID>0</PaneID>

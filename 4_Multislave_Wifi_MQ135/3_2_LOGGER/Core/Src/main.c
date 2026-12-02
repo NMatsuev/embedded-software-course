@@ -46,12 +46,12 @@
 #define BTN_DEBOUNCE_MS   200U
 
 /* ---- Wi-Fi / server (ESP-01 on USART3: PB10 TX, PB11 RX) ---- */
-#define WIFI_SSID        "SNR-CPE-930B"
-#define WIFI_PASS        "dYTkkejPKmh6"
+#define WIFI_SSID        ""
+#define WIFI_PASS        ""
 
-#define SERVER_HOST       "192.168.1.118"     /* plain HTTP, no TLS */
-#define SERVER_PORT       3000
-#define SERVER_PATH       "/api/measurements"
+#define SMTP_HOST        "smtp.gmail.com"
+#define SMTP_PORT        465
+#define MAIL_PERIOD_MS   60000UL                 /* ?? ???? 1 ?????? ? 10 ????? */
 
 #define DEVICE_ID         "stm32-01"          /* must be unique per sensor on the map */
 #define DEVICE_LAT_E4     539300L             /* latitude  53.9300, degrees x 10000 */
@@ -88,23 +88,36 @@ UART_HandleTypeDef huart3;
 /* $DHT,dst,src,seq,temp10,hum10,nh3*XX   (nh3 = 65535 -> "no data", shown as "--") */
 static const char *mock_frames[] =
 {
-    "$DHT,2,1,1799,236,507,65535*68",
-    "$DHT,2,1,1800,235,508,65535*6B",
-    "$DHT,2,1,1801,235,507,0*65",
-    "$DHT,2,1,1802,236,508,0*6A",
-    "$DHT,2,1,1803,235,508,3*6B",
-    "$DHT,2,1,1804,236,507,8*6B",
-    "$DHT,2,1,1805,236,507,15*56",
-    "$DHT,2,1,1806,236,507,42*57",
-    "$DHT,2,1,1807,235,507,96*5C",
-    "$DHT,2,1,1808,236,508,180*69",
-    "$DHT,2,1,1809,235,507,250*6A",
-    "$DHT,2,1,1810,235,507,310*67",
-    "$DHT,2,1,1811,236,508,220*68",
-    "$DHT,2,1,1812,236,507,120*67",
-    "$DHT,2,1,1813,235,507,60*50",
-    "$DHT,2,1,1814,235,507,20*53",
-    "$DHT,2,1,1815,235,508,5*6A"
+    "$DHT,2,1,1799,236,508,65535*67",
+    "$DHT,2,1,1800,235,507,0*64",
+    "$DHT,2,1,1801,236,507,3*65",
+    "$DHT,2,1,1802,235,508,8*61",
+    "$DHT,2,1,1803,236,507,15*50",
+    "$DHT,2,1,1804,235,507,42*56",
+    "$DHT,2,1,1805,236,508,96*52",
+    "$DHT,2,1,1806,235,507,180*6B",
+    "$DHT,2,1,1807,236,507,250*67",
+    "$DHT,2,1,1808,235,508,310*61",
+    "$DHT,2,1,1809,236,507,220*6E",
+    "$DHT,2,1,1810,235,507,120*66",
+    "$DHT,2,1,1811,236,508,60*5E",
+    "$DHT,2,1,1812,235,507,20*55",
+    "$DHT,2,1,1813,236,507,5*60",
+    "$DHT,2,1,1814,235,508,0*6E",
+    "$DHT,2,1,1815,236,507,2*61",
+    "$DHT,2,1,1816,235,507,10*52",
+    "$DHT,2,1,1817,236,508,30*5D",
+    "$DHT,2,1,1818,235,507,70*5A",
+    "$DHT,2,1,1819,236,507,140*6A",
+    "$DHT,2,1,1820,235,508,230*68",
+    "$DHT,2,1,1821,236,507,290*6F",
+    "$DHT,2,1,1822,235,507,200*66",
+    "$DHT,2,1,1823,236,508,110*69",
+    "$DHT,2,1,1824,235,507,50*57",
+    "$DHT,2,1,1825,236,507,25*57",
+    "$DHT,2,1,1826,235,508,10*5E",
+    "$DHT,2,1,1827,236,507,4*66",
+    "$DHT,2,1,1828,235,507,0*6E"
 };
 
 #define MOCK_FRAME_COUNT \
@@ -449,50 +462,12 @@ static void wifi_connect(void)
     }
 }
 
-/* JSON without float (it would pull the printf float support in):
-   {"device_id":"stm32-01","lat":53.9300,"lon":27.5900,"humidity":50.7,"threshold":80,
-    "temperature":23.6,"nh3":42}      nh3 is null while the sensor has no valid value */
-static int build_json(char *buf, size_t size)
-{
-    long lat = DEVICE_LAT_E4, lon = DEVICE_LON_E4;
-    const char *ls = (lat < 0) ? "-" : "";
-    const char *os = (lon < 0) ? "-" : "";
-    if (lat < 0) lat = -lat;
-    if (lon < 0) lon = -lon;
-
-    int n = snprintf(buf, size,
-                     "{\"device_id\":\"%s\",\"lat\":%s%ld.%04ld,\"lon\":%s%ld.%04ld,"
-                     "\"humidity\":%d.%d,\"threshold\":%d",
-                     DEVICE_ID,
-                     ls, lat / 10000, lat % 10000,
-                     os, lon / 10000, lon % 10000,
-                     cur_hum10 / 10, cur_hum10 % 10,
-                     HUM_THRESHOLD);
-    if (n < 0 || (size_t)n >= size) return -1;
-
-#if JSON_EXTRA_FIELDS
-    {
-        int tt = cur_temp10 < 0 ? -cur_temp10 : cur_temp10;
-        char nh3[8];
-        if (cur_nh3 == LINK_NH3_INVALID) strcpy(nh3, "null");
-        else                             snprintf(nh3, sizeof(nh3), "%u", (unsigned)cur_nh3);
-
-        int m = snprintf(buf + n, size - (size_t)n, ",\"temperature\":%s%d.%d,\"nh3\":%s",
-                         cur_temp10 < 0 ? "-" : "", tt / 10, tt % 10, nh3);
-        if (m < 0 || (size_t)m >= size - (size_t)n) return -1;
-        n += m;
-    }
-#endif
-
-    if ((size_t)n + 2U > size) return -1;           /* room for '}' and the terminator */
-    buf[n++] = '}';
-    buf[n] = '\0';
-    return n;
-}
-
 /* Called from the main loop: every NET_PERIOD_MS either (re)connects to Wi-Fi or POSTs the last values */
 static void net_task(void)
 {
+    static uint32_t mail_last_ms = 0;
+    static uint8_t  mail_first = 1;
+
     if ((uint32_t)(HAL_GetTick() - net_last_ms) < NET_PERIOD_MS)
         return;
     net_last_ms = HAL_GetTick();
@@ -509,23 +484,32 @@ static void net_task(void)
         return;
     }
 
-    char json[200];
-    char m[64];
-    int code = 0;
-
-    if (build_json(json, sizeof(json)) <= 0)
-    {
-        Print("[NET] JSON does not fit the buffer\r\n");
+    if (!mail_first && (uint32_t)(HAL_GetTick() - mail_last_ms) < MAIL_PERIOD_MS)
         return;
-    }
 
-    esp_status_t s = ESP_HttpPost(SERVER_HOST, SERVER_PORT, SERVER_PATH, json, &code);
-    snprintf(m, sizeof(m), "[NET] POST: %s, HTTP %d\r\n", status_text(s), code);
+    char body[160];
+    char nh3[8];
+    char m[64];
+    int tt = cur_temp10 < 0 ? -cur_temp10 : cur_temp10;
+
+    if (cur_nh3 == LINK_NH3_INVALID) strcpy(nh3, "--");
+    else                             snprintf(nh3, sizeof(nh3), "%u", (unsigned)cur_nh3);
+
+    snprintf(body, sizeof(body),
+             "Device: %s\r\nTemperature: %s%d.%d C\r\nHumidity: %d.%d %%\r\nNH3: %s ppm\r\n",
+             DEVICE_ID, cur_temp10 < 0 ? "-" : "", tt / 10, tt % 10,
+             cur_hum10 / 10, cur_hum10 % 10, nh3);
+
+    esp_status_t s = ESP_SendMail(SMTP_HOST, SMTP_PORT, MAIL_USER, MAIL_APP_PASS,
+                                  MAIL_TO, "Sensor data", body);
+    snprintf(m, sizeof(m), "[NET] MAIL: %s, step %d\r\n", status_text(s), ESP_MailStep());
     Print(m);
 
-    if (s == ESP_OK || s == ESP_ERR_HTTP)
+    if (s == ESP_OK)
     {
-        net_fail = 0;                         /* the server answered, the transport works */
+        mail_first = 0;
+        mail_last_ms = HAL_GetTick();
+        net_fail = 0;
     }
     else if (++net_fail >= 3U)
     {
